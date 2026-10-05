@@ -23,17 +23,45 @@ import { fallbackState, loadState, resetState, saveState } from './storage'
 import type {
   AiModel,
   ChatMessage,
+  LocalAiRuntimeStatus,
   PatternCard,
   PersistedState,
   PythonResult,
+  PythonRuntimeStatus,
   ViewName,
 } from './types'
 import './app.css'
+import './runtime.css'
+import './desktop.css'
+import './mobile.css'
 
 const VIEW_LABELS: Record<ViewName, string> = {
   reference: 'Syntax Reference',
   editor: 'Code Editor',
   tutor: 'DSA Active Recall Tutor',
+}
+
+const AI_MODEL_LABELS: Record<Exclude<AiModel, 'none'>, string> = {
+  smollm: 'SmolLM2 360M',
+  llama: 'Llama 3.2 1B',
+}
+
+const PYTHON_STATUS_LABELS: Record<PythonRuntimeStatus, string> = {
+  idle: 'Browser Python · not loaded',
+  initializing: 'Browser Python · loading',
+  ready: 'Browser Python · ready',
+  running: 'Browser Python · running',
+  'timed-out': 'Browser Python · restarted',
+  error: 'Browser Python · needs retry',
+}
+
+const AI_STATUS_LABELS: Record<LocalAiRuntimeStatus, string> = {
+  unsupported: 'Local AI · WebGPU unavailable',
+  off: 'Local AI · off',
+  loading: 'Local AI · loading',
+  ready: 'Local AI · ready',
+  paused: 'Local AI · unloaded',
+  error: 'Local AI · needs retry',
 }
 
 function message(
@@ -87,7 +115,16 @@ export default function App() {
   const [runResult, setRunResult] = useState<PythonResult>()
   const [error, setError] = useState('')
   const [aiStatus, setAiStatus] = useState('')
-  const headingRef = useRef<HTMLHeadingElement>(null)
+  const [pythonStatus, setPythonStatus] = useState<PythonRuntimeStatus>('idle')
+  const [aiRuntimeStatus, setAiRuntimeStatus] =
+    useState<LocalAiRuntimeStatus>(() =>
+      !hasWebGpu() ? 'unsupported' : state.aiModel === 'none' ? 'off' : 'paused',
+    )
+  const [panesSwapped, setPanesSwapped] = useState(false)
+  const referenceHeadingRef = useRef<HTMLHeadingElement>(null)
+  const editorHeadingRef = useRef<HTMLHeadingElement>(null)
+  const tutorHeadingRef = useRef<HTMLHeadingElement>(null)
+  const operationGenerationRef = useRef(0)
 
   const target = useMemo(() => getPracticeTarget(state.mastery), [state.mastery])
   const request = useMemo(() => buildRequest(target), [target])
@@ -105,7 +142,12 @@ export default function App() {
   useEffect(() => saveState(state), [state])
 
   useEffect(() => {
-    headingRef.current?.focus()
+    const heading = {
+      reference: referenceHeadingRef,
+      editor: editorHeadingRef,
+      tutor: tutorHeadingRef,
+    }[state.view]
+    heading.current?.focus()
   }, [state.view])
 
   useEffect(() => {
@@ -118,11 +160,19 @@ export default function App() {
 
   useEffect(() => {
     const onVisibility = () => {
-      if (document.hidden) void unloadLocalAi()
+      if (document.hidden) {
+        void unloadLocalAi()
+        setAiRuntimeStatus((current) =>
+          current === 'unsupported' || state.aiModel === 'none' ? current : 'paused',
+        )
+        if (state.aiModel !== 'none') {
+          setAiStatus('Unloaded while this page is in the background. Reload it when needed.')
+        }
+      }
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [])
+  }, [state.aiModel])
 
   function update(next: Partial<PersistedState>) {
     setState((current) => ({ ...current, ...next }))
@@ -133,53 +183,90 @@ export default function App() {
     setMenuOpen(false)
   }
 
+  function isCurrentOperation(generation: number) {
+    return operationGenerationRef.current === generation
+  }
+
   async function execute() {
-    if (!state.draft.trim() || running) return
+    if (!state.draft.trim() || running || submitting) return
+    const operationGeneration = operationGenerationRef.current
     setRunning(true)
     setError('')
     try {
-      setRunResult(await runPython(state.draft))
+      const result = await runPython(state.draft, 5_000, (status) => {
+        if (isCurrentOperation(operationGeneration)) setPythonStatus(status)
+      })
+      if (
+        !isCurrentOperation(operationGeneration) ||
+        result.failureKind === 'cancelled'
+      ) return
+      setRunResult(result)
+      if (result.failureKind === 'initialization') {
+        setError(`${result.stderr} Your code and mastery progress remain stored in this browser.`)
+      }
     } catch (runError) {
+      if (!isCurrentOperation(operationGeneration)) return
+      setPythonStatus('error')
       setError(runError instanceof Error ? runError.message : 'Python failed to start.')
     } finally {
-      setRunning(false)
+      if (isCurrentOperation(operationGeneration)) setRunning(false)
     }
   }
 
-  async function tutorReply(deterministic: string) {
+  async function tutorReply(deterministic: string, operationGeneration: number) {
     if (state.aiModel === 'none' || !target) return deterministic
     try {
-      return await improveHint(deterministic, request.body)
+      const reply = await improveHint(deterministic, request.body)
+      return isCurrentOperation(operationGeneration) ? reply : undefined
     } catch {
-      return deterministic
+      return isCurrentOperation(operationGeneration) ? deterministic : undefined
     }
   }
 
   async function submitAttempt() {
-    if (!target || !state.draft.trim() || submitting) return
+    if (!target || !state.draft.trim() || submitting || running) return
+    const operationGeneration = operationGenerationRef.current
+    const submittedDraft = state.draft
+    const submittedTarget = target
     setSubmitting(true)
     setError('')
-    const userMessage = message('user', 'Submitted Python attempt', state.draft)
+    const userMessage = message('user', 'Submitted Python attempt', submittedDraft)
     update({
       requestCollapsed: true,
       chat: [...state.chat, userMessage],
     })
     try {
-      const result = await runPython(state.draft)
+      const result = await runPython(submittedDraft, 5_000, (status) => {
+        if (isCurrentOperation(operationGeneration)) setPythonStatus(status)
+      })
+      if (
+        !isCurrentOperation(operationGeneration) ||
+        result.failureKind === 'cancelled'
+      ) return
       setRunResult(result)
       if (result.stderr || result.timedOut) {
-        const feedback = await tutorReply(
-          'Fix the Python execution error first, then retry the same task.',
-        )
+        const deterministicFeedback =
+          result.failureKind === 'initialization'
+            ? 'Browser-local Python did not initialize, so this attempt was not graded. Retry when the runtime is available.'
+            : result.timedOut
+              ? 'The learner code exceeded the five-second limit. This attempt was not graded; reduce or bound the work, then retry.'
+              : 'Fix the Python execution error first, then retry the same task.'
+        const feedback =
+          result.failureKind === 'initialization'
+            ? deterministicFeedback
+            : await tutorReply(deterministicFeedback, operationGeneration)
+        if (!isCurrentOperation(operationGeneration) || feedback === undefined) return
         setState((current) => ({
           ...current,
           chat: [...current.chat, message('tutor', feedback)],
         }))
+        if (result.failureKind === 'initialization') setError(result.stderr)
         return
       }
-      const evaluation = evaluatePattern(target, state.draft)
+      const evaluation = evaluatePattern(submittedTarget, submittedDraft)
       if (!evaluation.correct) {
-        const feedback = await tutorReply(evaluation.feedback)
+        const feedback = await tutorReply(evaluation.feedback, operationGeneration)
+        if (!isCurrentOperation(operationGeneration) || feedback === undefined) return
         setState((current) => ({
           ...current,
           chat: [
@@ -195,18 +282,19 @@ export default function App() {
       setState((current) => ({
         ...current,
         draft: '',
-        mastery: updateMastery(current.mastery, target),
+        mastery: updateMastery(current.mastery, submittedTarget),
         requestCollapsed: false,
         chat: [],
       }))
       setRunResult(undefined)
     } finally {
-      setSubmitting(false)
+      if (isCurrentOperation(operationGeneration)) setSubmitting(false)
     }
   }
 
   async function sendNote(kind: 'note' | 'idk') {
     if (!target) return
+    const operationGeneration = operationGenerationRef.current
     const userText =
       kind === 'idk' ? "I don't know yet." : note.trim()
     if (!userText) return
@@ -215,7 +303,8 @@ export default function App() {
       chat: [...state.chat, message('user', userText)],
     })
     setNote('')
-    const hint = await tutorReply(smallestHint(target))
+    const hint = await tutorReply(smallestHint(target), operationGeneration)
+    if (!isCurrentOperation(operationGeneration) || hint === undefined) return
     setState((current) => ({
       ...current,
       chat: [
@@ -226,15 +315,27 @@ export default function App() {
   }
 
   async function enableAi(model: Exclude<AiModel, 'none'>) {
-    setAiStatus('Preparing local model…')
+    const operationGeneration = operationGenerationRef.current
+    setAiRuntimeStatus('loading')
+    setAiStatus(`Preparing ${AI_MODEL_LABELS[model]} in this browser…`)
     setError('')
     try {
-      await loadLocalAi(model, setAiStatus)
+      await loadLocalAi(model, (status) => {
+        if (isCurrentOperation(operationGeneration)) setAiStatus(status)
+      })
+      if (!isCurrentOperation(operationGeneration)) {
+        await unloadLocalAi()
+        return
+      }
       update({ aiModel: model })
-      setAiStatus('Local AI ready. Correctness still uses deterministic checks.')
+      setAiRuntimeStatus('ready')
+      setAiStatus(
+        `${AI_MODEL_LABELS[model]} is ready locally. Deterministic checks still decide mastery.`,
+      )
     } catch (loadError) {
-      update({ aiModel: 'none' })
-      setAiStatus('')
+      if (!isCurrentOperation(operationGeneration)) return
+      setAiRuntimeStatus(hasWebGpu() ? 'error' : 'unsupported')
+      setAiStatus('Local AI is unavailable. Deterministic tutoring is still active.')
       setError(
         loadError instanceof Error
           ? loadError.message
@@ -244,16 +345,28 @@ export default function App() {
   }
 
   async function disableAi() {
+    const operationGeneration = operationGenerationRef.current
     await unloadLocalAi()
+    if (!isCurrentOperation(operationGeneration)) return
     update({ aiModel: 'none' })
-    setAiStatus('')
+    setAiRuntimeStatus(hasWebGpu() ? 'off' : 'unsupported')
+    setAiStatus('Local AI is off. Deterministic tutoring remains active.')
   }
 
   function clearProgress() {
+    operationGenerationRef.current += 1
     stopPython()
+    void unloadLocalAi()
     resetState()
     setState(fallbackState)
+    setPythonStatus('idle')
+    setAiRuntimeStatus(hasWebGpu() ? 'off' : 'unsupported')
+    setAiStatus('')
     setRunResult(undefined)
+    setError('')
+    setNote('')
+    setRunning(false)
+    setSubmitting(false)
     setMenuOpen(false)
   }
 
@@ -274,6 +387,26 @@ export default function App() {
         <div>
           <strong>DSA Mastery</strong>
           <small>{VIEW_LABELS[state.view]}</small>
+        </div>
+        <div className="desktop-toolbar" aria-label="Workspace controls">
+          <span className={`runtime-status runtime-${pythonStatus}`}>
+            <i aria-hidden="true" />
+            <span aria-live="polite">{PYTHON_STATUS_LABELS[pythonStatus]}</span>
+          </span>
+          <span className={`runtime-status runtime-${aiRuntimeStatus}`}>
+            <i aria-hidden="true" />
+            <span aria-live="polite">{AI_STATUS_LABELS[aiRuntimeStatus]}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setPanesSwapped((swapped) => !swapped)}
+            title="Swap the Python editor and tutor panes"
+          >
+            Swap panes
+          </button>
+          <button className="danger" type="button" onClick={clearProgress}>
+            Reset mastery
+          </button>
         </div>
         <span className="overall-progress">{overallProgress}%</span>
       </header>
@@ -311,157 +444,23 @@ export default function App() {
         </div>
       )}
 
-      <section className="active-view" aria-label={VIEW_LABELS[state.view]}>
-        <h1 ref={headingRef} tabIndex={-1}>
-          {VIEW_LABELS[state.view]}
-        </h1>
-
-        {state.view === 'editor' && (
-          <div className="editor-view">
-            <div className="mobile-card compact-task">
-              <span>{request.topic}</span>
-              <strong>{request.title}</strong>
-              <button type="button" onClick={() => switchView('tutor')}>
-                View task
-              </button>
-            </div>
-            <div className="editor-shell">
-              <CodeMirror
-                value={state.draft}
-                height="100%"
-                minHeight="420px"
-                extensions={[python()]}
-                theme="dark"
-                onChange={(draft) => update({ draft })}
-                basicSetup={{
-                  foldGutter: false,
-                  autocompletion: false,
-                  highlightActiveLine: true,
-                  lineNumbers: true,
-                }}
-              />
-            </div>
-            <div className="sticky-actions">
-              <button
-                className="secondary"
-                type="button"
-                disabled={!state.draft.trim() || running}
-                onClick={() => void execute()}
-              >
-                {running ? 'Loading Python…' : 'Run'}
-              </button>
-              <button
-                className="primary"
-                type="button"
-                disabled={!target || !state.draft.trim() || submitting}
-                onClick={() => void submitAttempt()}
-              >
-                {submitting ? 'Checking…' : 'Submit'}
-              </button>
-            </div>
-            {runResult && (
-              <section className="run-output" aria-live="polite">
-                <div>
-                  <strong>{runResult.stderr ? 'Error' : 'Output'}</strong>
-                  <small>{runResult.durationMs} ms</small>
-                </div>
-                <pre>{runResult.stdout || runResult.stderr || '(no output)'}</pre>
-              </section>
-            )}
-          </div>
-        )}
-
-        {state.view === 'tutor' && (
-          <div className="tutor-view">
-            <section className={`request-card ${state.requestCollapsed ? 'collapsed' : ''}`}>
-              {state.requestCollapsed ? (
-                <button type="button" onClick={() => update({ requestCollapsed: false })}>
-                  <span>{request.title}</span>
-                  <b>⌄</b>
-                </button>
-              ) : (
-                <>
-                  <div className="request-heading">
-                    <span>Current request</span>
-                    <button type="button" onClick={() => update({ requestCollapsed: true })}>
-                      Collapse
-                    </button>
-                  </div>
-                  <h2>{request.title}</h2>
-                  <div className="request-tags">
-                    <span>{request.difficulty}</span>
-                    <span>{request.topic}</span>
-                    {target && <span>{target.phase}</span>}
-                  </div>
-                  <p>{request.body}</p>
-                </>
-              )}
-            </section>
-
-            {state.chat.length > 0 && (
-              <section className="chat" aria-label="Current problem conversation">
-                {state.chat.map((entry) => (
-                  <article className={entry.role} key={entry.id}>
-                    <strong>{entry.role === 'user' ? 'You' : 'Tutor'}</strong>
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {entry.content}
-                    </ReactMarkdown>
-                    {entry.code && <pre>{entry.code}</pre>}
-                  </article>
-                ))}
-              </section>
-            )}
-
-            <section className="ai-card">
-              <strong>Optional on-device AI</strong>
-              <p>
-                Deterministic mode grades every exercise. Local AI only rewrites hints.
-                Model downloads can use battery, storage, data, and device memory.
-              </p>
-              {!hasWebGpu() && <small>WebGPU is unavailable; deterministic mode is active.</small>}
-              {hasWebGpu() && state.aiModel === 'none' && (
-                <div className="ai-options">
-                  <button type="button" onClick={() => void enableAi('smollm')}>
-                    SmolLM2 360M · phone option
-                  </button>
-                  <button type="button" onClick={() => void enableAi('llama')}>
-                    Llama 3.2 1B · high-memory device
-                  </button>
-                </div>
-              )}
-              {state.aiModel !== 'none' && (
-                <button type="button" onClick={() => void disableAi()}>
-                  Unload local AI
-                </button>
-              )}
-              {aiStatus && <small aria-live="polite">{aiStatus}</small>}
-            </section>
-
-            <div className="note-composer">
-              <textarea
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
-                placeholder="Add a note or explain your reasoning…"
-                rows={3}
-              />
-              <div>
-                <button type="button" onClick={() => void sendNote('idk')}>
-                  I don&apos;t know
-                </button>
-                <button
-                  type="button"
-                  disabled={!note.trim()}
-                  onClick={() => void sendNote('note')}
-                >
-                  Send note
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {state.view === 'reference' && (
-          <div className="reference-view">
+      <section
+        className={`workspace${panesSwapped ? ' panes-swapped' : ''}`}
+        aria-label="DSA mastery workspace"
+      >
+        {(() => {
+          const referencePane = (
+            <aside
+              className={`workspace-pane reference-pane${
+                state.view === 'reference' ? ' active' : ''
+              }`}
+              aria-label={VIEW_LABELS.reference}
+              key="reference"
+            >
+          <h1 ref={referenceHeadingRef} tabIndex={-1}>
+            {VIEW_LABELS.reference}
+          </h1>
+          <div className="pane-content reference-view">
             {topics.map((topic) => {
               const topicProgress = Math.round(
                 topic.cards.reduce(
@@ -511,7 +510,218 @@ export default function App() {
               )
             })}
           </div>
-        )}
+            </aside>
+          )
+
+          const editorPane = (
+            <article
+              className={`workspace-pane editor-pane${
+                state.view === 'editor' ? ' active' : ''
+              }`}
+              aria-label={VIEW_LABELS.editor}
+              key="editor"
+            >
+          <h1 ref={editorHeadingRef} tabIndex={-1}>
+            Python Editor
+          </h1>
+          <div className="pane-content editor-view">
+            <div className="mobile-card compact-task">
+              <span>{request.topic}</span>
+              <strong>{request.title}</strong>
+              <button type="button" onClick={() => switchView('tutor')}>
+                View task
+              </button>
+            </div>
+            <div className="editor-shell">
+              <CodeMirror
+                value={state.draft}
+                height="100%"
+                minHeight="420px"
+                extensions={[python()]}
+                theme="dark"
+                onChange={(draft) => update({ draft })}
+                basicSetup={{
+                  foldGutter: false,
+                  autocompletion: false,
+                  highlightActiveLine: true,
+                  lineNumbers: true,
+                }}
+              />
+            </div>
+            <div className="sticky-actions">
+              <button
+                className="secondary"
+                type="button"
+                disabled={!state.draft.trim() || running || submitting}
+                onClick={() => void execute()}
+              >
+                {running
+                  ? pythonStatus === 'initializing'
+                    ? 'Loading browser Python…'
+                    : 'Running locally…'
+                  : 'Run in browser'}
+              </button>
+              <button
+                className="primary"
+                type="button"
+                disabled={!target || !state.draft.trim() || submitting || running}
+                onClick={() => void submitAttempt()}
+              >
+                {submitting ? 'Checking…' : 'Submit'}
+              </button>
+            </div>
+            <p className={`python-capability runtime-${pythonStatus}`} role="status">
+              {PYTHON_STATUS_LABELS[pythonStatus]}. Code runs locally with Pyodide;
+              the first run downloads the browser runtime separately from the
+              five-second learner-code limit.
+            </p>
+            {runResult && (
+              <section className="run-output" aria-live="polite">
+                <div>
+                  <strong>{runResult.stderr ? 'Error' : 'Output'}</strong>
+                  <small>{runResult.durationMs} ms</small>
+                </div>
+                <pre>{runResult.stdout || runResult.stderr || '(no output)'}</pre>
+              </section>
+            )}
+          </div>
+            </article>
+          )
+
+          const tutorPane = (
+            <article
+              className={`workspace-pane tutor-pane${
+                state.view === 'tutor' ? ' active' : ''
+              }`}
+              aria-label={VIEW_LABELS.tutor}
+              key="tutor"
+            >
+          <h1 ref={tutorHeadingRef} tabIndex={-1}>
+            {VIEW_LABELS.tutor}
+          </h1>
+          <div className="pane-content tutor-view">
+            <section className={`request-card ${state.requestCollapsed ? 'collapsed' : ''}`}>
+              {state.requestCollapsed ? (
+                <button type="button" onClick={() => update({ requestCollapsed: false })}>
+                  <span>{request.title}</span>
+                  <b>⌄</b>
+                </button>
+              ) : (
+                <>
+                  <div className="request-heading">
+                    <span>Current request</span>
+                    <button type="button" onClick={() => update({ requestCollapsed: true })}>
+                      Collapse
+                    </button>
+                  </div>
+                  <h2>{request.title}</h2>
+                  <div className="request-tags">
+                    <span>{request.difficulty}</span>
+                    <span>{request.topic}</span>
+                    {target && <span>{target.phase}</span>}
+                  </div>
+                  <p>{request.body}</p>
+                </>
+              )}
+            </section>
+
+            {state.chat.length > 0 && (
+              <section className="chat" aria-label="Current problem conversation">
+                {state.chat.map((entry) => (
+                  <article className={entry.role} key={entry.id}>
+                    <strong>{entry.role === 'user' ? 'You' : 'Tutor'}</strong>
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      {entry.content}
+                    </ReactMarkdown>
+                    {entry.code && <pre>{entry.code}</pre>}
+                  </article>
+                ))}
+              </section>
+            )}
+
+            <section className="ai-card">
+              <div className="runtime-card-heading">
+                <strong>Optional browser-local AI</strong>
+                <span className={`capability-badge runtime-${aiRuntimeStatus}`}>
+                  {AI_STATUS_LABELS[aiRuntimeStatus]}
+                </span>
+              </div>
+              <p>
+                Deterministic checks grade every exercise. Optional WebLLM only adds
+                non-authoritative hint wording on this device. It runs without sign-in.
+              </p>
+              {aiRuntimeStatus === 'unsupported' && (
+                <small>
+                  This browser does not expose WebGPU. Browser-local Python and deterministic
+                  tutoring remain available.
+                </small>
+              )}
+              {hasWebGpu() && state.aiModel === 'none' && aiRuntimeStatus !== 'loading' && (
+                <div className="ai-options">
+                  <button type="button" onClick={() => void enableAi('smollm')}>
+                    SmolLM2 360M · phone option
+                  </button>
+                  <button type="button" onClick={() => void enableAi('llama')}>
+                    Llama 3.2 1B · high-memory device
+                  </button>
+                </div>
+              )}
+              {state.aiModel !== 'none' &&
+                (aiRuntimeStatus === 'paused' || aiRuntimeStatus === 'error') && (
+                  <div className="ai-options">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void enableAi(state.aiModel as Exclude<AiModel, 'none'>)
+                      }
+                    >
+                      Load {AI_MODEL_LABELS[state.aiModel as Exclude<AiModel, 'none'>]} locally
+                    </button>
+                    <button type="button" onClick={() => void disableAi()}>
+                      Use deterministic mode only
+                    </button>
+                  </div>
+                )}
+              {(aiRuntimeStatus === 'ready' || aiRuntimeStatus === 'loading') && (
+                <button
+                  type="button"
+                  disabled={aiRuntimeStatus === 'loading'}
+                  onClick={() => void disableAi()}
+                >
+                  {aiRuntimeStatus === 'loading' ? 'Downloading local model…' : 'Turn off and unload'}
+                </button>
+              )}
+              {aiStatus && <small aria-live="polite">{aiStatus}</small>}
+            </section>
+
+            <div className="note-composer">
+              <textarea
+                value={note}
+                onChange={(event) => setNote(event.target.value)}
+                placeholder="Add a note or explain your reasoning…"
+                rows={3}
+              />
+              <div>
+                <button type="button" onClick={() => void sendNote('idk')}>
+                  I don&apos;t know
+                </button>
+                <button
+                  type="button"
+                  disabled={!note.trim()}
+                  onClick={() => void sendNote('note')}
+                >
+                  Send note
+                </button>
+              </div>
+            </div>
+          </div>
+            </article>
+          )
+
+          return panesSwapped
+            ? [referencePane, tutorPane, editorPane]
+            : [referencePane, editorPane, tutorPane]
+        })()}
       </section>
 
       {error && (

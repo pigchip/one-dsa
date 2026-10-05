@@ -7,9 +7,11 @@ const MODEL_IDS = {
 } as const
 
 let engine: MLCEngineInterface | undefined
+let engineWorker: Worker | undefined
+let loadGeneration = 0
 
 export function hasWebGpu() {
-  return 'gpu' in navigator
+  return typeof navigator !== 'undefined' && 'gpu' in navigator
 }
 
 export async function loadLocalAi(
@@ -19,14 +21,33 @@ export async function loadLocalAi(
   if (!hasWebGpu()) {
     throw new Error('This browser does not expose WebGPU. Deterministic tutoring remains available.')
   }
+  await unloadLocalAi()
+  const generation = ++loadGeneration
   const { CreateWebWorkerMLCEngine } = await import('@mlc-ai/web-llm')
-  engine = await CreateWebWorkerMLCEngine(
-    new Worker(new URL('./ai.worker.ts', import.meta.url), { type: 'module' }),
-    MODEL_IDS[model],
-    {
-      initProgressCallback: (progress) => onProgress(progress.text),
-    },
-  )
+  const nextWorker = new Worker(new URL('./ai.worker.ts', import.meta.url), {
+    type: 'module',
+  })
+  engineWorker = nextWorker
+  let nextEngine: MLCEngineInterface
+  try {
+    nextEngine = await CreateWebWorkerMLCEngine(
+      nextWorker,
+      MODEL_IDS[model],
+      {
+        initProgressCallback: (progress) => onProgress(progress.text),
+      },
+    )
+  } catch (error) {
+    if (engineWorker === nextWorker) engineWorker = undefined
+    nextWorker.terminate()
+    throw error
+  }
+  if (generation !== loadGeneration) {
+    await nextEngine.unload().catch(() => undefined)
+    nextWorker.terminate()
+    throw new Error('Local AI loading was stopped because the page moved to the background.')
+  }
+  engine = nextEngine
 }
 
 export async function improveHint(
@@ -39,7 +60,7 @@ export async function improveHint(
       {
         role: 'system',
         content:
-          'You are a concise Python DSA tutor. Rephrase the supplied deterministic hint in at most 45 words. Do not reveal a full solution and ask exactly one focused retry question.',
+          'You are a concise Python DSA tutor. Rephrase the supplied deterministic hint in at most 45 words. Preserve every technical fact, do not grade correctness, do not reveal a full solution, and ask exactly one focused retry question.',
       },
       {
         role: 'user',
@@ -49,10 +70,20 @@ export async function improveHint(
     temperature: 0.2,
     max_tokens: 80,
   })
-  return response.choices[0]?.message.content?.trim() || deterministicHint
+  const localWording = response.choices[0]?.message.content?.trim()
+  return localWording
+    ? `${deterministicHint}\n\nOptional local-AI wording: ${localWording}`
+    : deterministicHint
 }
 
 export async function unloadLocalAi() {
-  await engine?.unload()
+  loadGeneration += 1
+  const activeEngine = engine
   engine = undefined
+  try {
+    await activeEngine?.unload()
+  } finally {
+    engineWorker?.terminate()
+    engineWorker = undefined
+  }
 }

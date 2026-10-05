@@ -16,6 +16,7 @@ html,
 body,
 #dsa-mastery-root {
   width: 100%;
+  height: 100%;
   min-height: 100%;
   margin: 0;
   overflow-x: hidden;
@@ -41,6 +42,7 @@ h1:focus-visible {
 }
 
 .mastery-app {
+  height: 100dvh;
   min-height: 100dvh;
   padding:
     env(safe-area-inset-top)
@@ -53,14 +55,13 @@ h1:focus-visible {
 }
 
 .app-header {
-  position: sticky;
-  top: env(safe-area-inset-top);
+  position: relative;
   z-index: 20;
   min-height: 64px;
   padding: 9px 14px;
   border-bottom: 1px solid #233247;
   display: grid;
-  grid-template-columns: 48px 1fr auto;
+  grid-template-columns: 1fr auto auto;
   align-items: center;
   gap: 10px;
   background: rgba(7, 17, 31, 0.94);
@@ -86,6 +87,7 @@ h1:focus-visible {
 }
 
 .menu-button {
+  display: none;
   width: 48px;
   height: 48px;
   padding: 12px;
@@ -115,17 +117,105 @@ h1:focus-visible {
   font: 700 11px/1 ui-monospace, monospace;
 }
 
-.active-view {
-  width: min(100%, 920px);
-  min-height: calc(100dvh - 64px - env(safe-area-inset-top));
-  margin: 0 auto;
-  padding: 14px 12px calc(92px + env(safe-area-inset-bottom));
+.desktop-toolbar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
 }
 
-.active-view > h1 {
-  margin: 2px 2px 14px;
+.desktop-toolbar button,
+.runtime-status {
+  min-height: 36px;
+  padding: 0 11px;
+  border: 1px solid #2a3a50;
+  border-radius: 9px;
+  color: #dce7f2;
+  background: #101c2c;
+  font-size: 11px;
+}
+
+.desktop-toolbar button {
+  cursor: pointer;
+}
+
+.desktop-toolbar .danger {
+  border-color: rgba(251, 113, 133, 0.35);
+  color: #fecdd3;
+}
+
+.runtime-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.runtime-status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #7f8da0;
+}
+
+.runtime-status:first-child i,
+.runtime-status.ready i {
+  background: #3ad19f;
+  box-shadow: 0 0 8px rgba(58, 209, 159, 0.6);
+}
+
+.workspace {
+  height: calc(100dvh - 64px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 25%) minmax(0, 45%) minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.workspace-pane {
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid #233247;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workspace-pane:last-child {
+  border-right: 0;
+}
+
+.workspace-pane > h1 {
+  min-height: 50px;
+  margin: 0;
+  padding: 0 14px;
+  border-bottom: 1px solid #233247;
+  display: flex;
+  align-items: center;
   color: #f4f8fc;
-  font-size: clamp(20px, 5vw, 28px);
+  font-size: 14px;
+}
+
+.pane-content {
+  min-height: 0;
+  padding: 12px;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.editor-pane {
+  background: #091421;
+}
+
+.editor-pane .pane-content {
+  display: flex;
+  flex-direction: column;
+}
+
+.editor-pane .editor-shell {
+  min-height: 260px;
+  height: auto;
+  flex: 1;
 }
 
 .drawer-layer {
@@ -629,18 +719,79 @@ button:disabled {
   font-size: 22px;
 }
 
-@media (min-width: 760px) {
-  .active-view {
-    padding-inline: 20px;
+@media (min-width: 769px) {
+  .drawer-layer {
+    display: none;
   }
 
   .editor-shell {
-    height: 66dvh;
+    height: auto;
   }
 
   .drawer {
     width: 360px;
   }
+}
+
+@media (max-width: 768.98px) {
+  .mastery-app {
+    height: auto;
+  }
+
+  .app-header {
+    position: sticky;
+    top: env(safe-area-inset-top);
+    grid-template-columns: 48px 1fr auto;
+    background: rgba(7, 17, 31, 0.94);
+    backdrop-filter: blur(16px);
+  }
+
+  .menu-button {
+    display: flex;
+  }
+
+  .desktop-toolbar {
+    display: none;
+  }
+
+  .workspace {
+    width: min(100%, 920px);
+    height: auto;
+    min-height: calc(100dvh - 64px - env(safe-area-inset-top));
+    margin: 0 auto;
+    padding: 14px 12px calc(92px + env(safe-area-inset-bottom));
+    display: block;
+    overflow: visible;
+  }
+
+  .workspace-pane {
+    display: none;
+    border: 0;
+    overflow: visible;
+  }
+
+  .workspace-pane.active {
+    display: flex;
+  }
+
+  .workspace-pane > h1 {
+    min-height: 0;
+    margin: 2px 2px 14px;
+    padding: 0;
+    border: 0;
+    font-size: clamp(20px, 5vw, 28px);
+  }
+
+  .pane-content {
+    padding: 0;
+    overflow: visible;
+  }
+
+  .editor-pane .editor-shell {
+    height: max(54dvh, 420px);
+    flex: none;
+  }
+
 }
 
 @media (prefers-reduced-motion: no-preference) {

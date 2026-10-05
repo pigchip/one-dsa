@@ -2,6 +2,20 @@ export type ViewName = 'reference' | 'editor' | 'tutor'
 export type CardKind = 'core' | 'technique' | 'problem'
 export type PracticePhase = 'recall' | 'problem'
 export type AiModel = 'none' | 'smollm' | 'llama'
+export type PythonRuntimeStatus =
+  | 'idle'
+  | 'initializing'
+  | 'ready'
+  | 'running'
+  | 'timed-out'
+  | 'error'
+export type LocalAiRuntimeStatus =
+  | 'unsupported'
+  | 'off'
+  | 'loading'
+  | 'ready'
+  | 'paused'
+  | 'error'
 
 export interface PatternCard {
   id: string
@@ -56,4 +70,5 @@ export interface PythonResult {
   stderr: string
   durationMs: number
   timedOut: boolean
+  failureKind?: 'initialization' | 'execution-timeout' | 'cancelled'
 }
