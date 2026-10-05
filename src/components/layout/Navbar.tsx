@@ -65,6 +65,13 @@ export function Navbar() {
           >
             <i className="fa-solid fa-gear" />
           </NavLink>
+          <a
+            href={`${import.meta.env.BASE_URL}dsa-mastery/`}
+            className="flex shrink-0 items-center gap-x-2 rounded-xl bg-py px-3 py-2 font-semibold text-white transition-opacity hover:opacity-90 sm:px-4"
+          >
+            <i className="fa-solid fa-mobile-screen-button text-xs" />
+            DSA Mastery
+          </a>
         </div>
       </div>
     </nav>
