@@ -6,8 +6,8 @@ import tailwindcss from '@tailwindcss/vite'
 // https://vite.dev/config/
 // base is '/one-dsa/' for production builds so the app can be served as a
 // sub-path of aguzmancruz.com/one-dsa; dev server stays at '/'.
-export default defineConfig(({ command }) => ({
-  base: command === 'build' ? '/one-dsa/' : '/',
+export default defineConfig(({ command, isPreview }) => ({
+  base: command === 'build' || isPreview ? '/one-dsa/' : '/',
   plugins: [react(), tailwindcss()],
   build: {
     rollupOptions: {

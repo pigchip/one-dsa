@@ -13,6 +13,7 @@ import {
 } from './curriculum'
 import { buildRequest, evaluatePattern, smallestHint } from './evaluator'
 import {
+  deleteLocalAiCache,
   hasWebGpu,
   improveHint,
   loadLocalAi,
@@ -125,6 +126,7 @@ export default function App() {
   const editorHeadingRef = useRef<HTMLHeadingElement>(null)
   const tutorHeadingRef = useRef<HTMLHeadingElement>(null)
   const operationGenerationRef = useRef(0)
+  const aiGenerationRef = useRef(0)
 
   const target = useMemo(() => getPracticeTarget(state.mastery), [state.mastery])
   const request = useMemo(() => buildRequest(target), [target])
@@ -161,9 +163,10 @@ export default function App() {
   useEffect(() => {
     const onVisibility = () => {
       if (document.hidden) {
+        aiGenerationRef.current += 1
         void unloadLocalAi()
         setAiRuntimeStatus((current) =>
-          current === 'unsupported' || state.aiModel === 'none' ? current : 'paused',
+          current === 'loading' || current === 'ready' ? 'paused' : current,
         )
         if (state.aiModel !== 'none') {
           setAiStatus('Unloaded while this page is in the background. Reload it when needed.')
@@ -218,7 +221,10 @@ export default function App() {
     try {
       const reply = await improveHint(deterministic, request.body)
       return isCurrentOperation(operationGeneration) ? reply : undefined
-    } catch {
+    } catch (hintError) {
+      if (isCurrentOperation(operationGeneration)) setAiStatus(
+        `${hintError instanceof Error ? hintError.message : 'Local AI wording failed.'} Showing the deterministic hint.`,
+      )
       return isCurrentOperation(operationGeneration) ? deterministic : undefined
     }
   }
@@ -315,14 +321,16 @@ export default function App() {
   }
 
   async function enableAi(model: Exclude<AiModel, 'none'>) {
+    const aiGeneration = ++aiGenerationRef.current
     const operationGeneration = operationGenerationRef.current
     setAiRuntimeStatus('loading')
     setAiStatus(`Preparing ${AI_MODEL_LABELS[model]} in this browser…`)
     setError('')
     try {
       await loadLocalAi(model, (status) => {
-        if (isCurrentOperation(operationGeneration)) setAiStatus(status)
+        if (isCurrentOperation(operationGeneration) && aiGenerationRef.current === aiGeneration) setAiStatus(status)
       })
+      if (aiGenerationRef.current !== aiGeneration) return
       if (!isCurrentOperation(operationGeneration)) {
         await unloadLocalAi()
         return
@@ -333,7 +341,7 @@ export default function App() {
         `${AI_MODEL_LABELS[model]} is ready locally. Deterministic checks still decide mastery.`,
       )
     } catch (loadError) {
-      if (!isCurrentOperation(operationGeneration)) return
+      if (!isCurrentOperation(operationGeneration) || aiGenerationRef.current !== aiGeneration) return
       setAiRuntimeStatus(hasWebGpu() ? 'error' : 'unsupported')
       setAiStatus('Local AI is unavailable. Deterministic tutoring is still active.')
       setError(
@@ -344,16 +352,26 @@ export default function App() {
     }
   }
 
-  async function disableAi() {
+  async function disableAi(removeCache = false) {
+    aiGenerationRef.current += 1
     const operationGeneration = operationGenerationRef.current
     await unloadLocalAi()
     if (!isCurrentOperation(operationGeneration)) return
     update({ aiModel: 'none' })
     setAiRuntimeStatus(hasWebGpu() ? 'off' : 'unsupported')
     setAiStatus('Local AI is off. Deterministic tutoring remains active.')
+    if (removeCache) {
+      try {
+        await deleteLocalAiCache()
+        setAiStatus('Local model caches deleted. Deterministic tutoring remains active.')
+      } catch (cacheError) {
+        setError(cacheError instanceof Error ? cacheError.message : 'Could not delete the local model caches.')
+      }
+    }
   }
 
   function clearProgress() {
+    aiGenerationRef.current += 1
     operationGenerationRef.current += 1
     stopPython()
     void unloadLocalAi()
@@ -649,6 +667,8 @@ export default function App() {
               <p>
                 Deterministic checks grade every exercise. Optional WebLLM only adds
                 non-authoritative hint wording on this device. It runs without sign-in.
+                Activating a model downloads hundreds of MB and requires compatible
+                WebGPU hardware. Phone support is not guaranteed.
               </p>
               {aiRuntimeStatus === 'unsupported' && (
                 <small>
@@ -659,10 +679,10 @@ export default function App() {
               {hasWebGpu() && state.aiModel === 'none' && aiRuntimeStatus !== 'loading' && (
                 <div className="ai-options">
                   <button type="button" onClick={() => void enableAi('smollm')}>
-                    SmolLM2 360M · phone option
+                    Download SmolLM2 360M · smaller model
                   </button>
                   <button type="button" onClick={() => void enableAi('llama')}>
-                    Llama 3.2 1B · high-memory device
+                    Download Llama 3.2 1B · high-memory device
                   </button>
                 </div>
               )}
@@ -685,12 +705,14 @@ export default function App() {
               {(aiRuntimeStatus === 'ready' || aiRuntimeStatus === 'loading') && (
                 <button
                   type="button"
-                  disabled={aiRuntimeStatus === 'loading'}
                   onClick={() => void disableAi()}
                 >
-                  {aiRuntimeStatus === 'loading' ? 'Downloading local model…' : 'Turn off and unload'}
+                  {aiRuntimeStatus === 'loading' ? 'Cancel download' : 'Turn off and unload'}
                 </button>
               )}
+              <button type="button" onClick={() => void disableAi(true)}>
+                Delete local model caches
+              </button>
               {aiStatus && <small aria-live="polite">{aiStatus}</small>}
             </section>
 

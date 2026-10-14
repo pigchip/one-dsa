@@ -9,6 +9,16 @@ const MODEL_IDS = {
 let engine: MLCEngineInterface | undefined
 let engineWorker: Worker | undefined
 let loadGeneration = 0
+const pending = new Set<(error: Error) => void>()
+
+function cancellable<T>(operation: Promise<T>): Promise<T> {
+  let cancel: (error: Error) => void
+  const stopped = new Promise<never>((_resolve, reject) => {
+    cancel = reject
+    pending.add(cancel)
+  })
+  return Promise.race([operation, stopped]).finally(() => pending.delete(cancel))
+}
 
 export function hasWebGpu() {
   return typeof navigator !== 'undefined' && 'gpu' in navigator
@@ -21,29 +31,31 @@ export async function loadLocalAi(
   if (!hasWebGpu()) {
     throw new Error('This browser does not expose WebGPU. Deterministic tutoring remains available.')
   }
-  await unloadLocalAi()
+  unloadLocalAi()
   const generation = ++loadGeneration
   const { CreateWebWorkerMLCEngine } = await import('@mlc-ai/web-llm')
+  if (generation !== loadGeneration) throw new Error('Local AI download was cancelled.')
   const nextWorker = new Worker(new URL('./ai.worker.ts', import.meta.url), {
     type: 'module',
   })
   engineWorker = nextWorker
   let nextEngine: MLCEngineInterface
   try {
-    nextEngine = await CreateWebWorkerMLCEngine(
+    nextEngine = await cancellable(CreateWebWorkerMLCEngine(
       nextWorker,
       MODEL_IDS[model],
       {
-        initProgressCallback: (progress) => onProgress(progress.text),
+        initProgressCallback: (progress) => {
+          if (generation === loadGeneration) onProgress(progress.text)
+        },
       },
-    )
+    ))
   } catch (error) {
     if (engineWorker === nextWorker) engineWorker = undefined
     nextWorker.terminate()
     throw error
   }
   if (generation !== loadGeneration) {
-    await nextEngine.unload().catch(() => undefined)
     nextWorker.terminate()
     throw new Error('Local AI loading was stopped because the page moved to the background.')
   }
@@ -54,8 +66,8 @@ export async function improveHint(
   deterministicHint: string,
   task: string,
 ) {
-  if (!engine) return deterministicHint
-  const response = await engine.chat.completions.create({
+  if (!engine) throw new Error('The local model is not loaded. Deterministic tutoring remains available.')
+  const response = await cancellable(engine.chat.completions.create({
     messages: [
       {
         role: 'system',
@@ -69,21 +81,33 @@ export async function improveHint(
     ],
     temperature: 0.2,
     max_tokens: 80,
-  })
+  }))
   const localWording = response.choices[0]?.message.content?.trim()
   return localWording
     ? `${deterministicHint}\n\nOptional local-AI wording: ${localWording}`
     : deterministicHint
 }
 
-export async function unloadLocalAi() {
+export function unloadLocalAi() {
   loadGeneration += 1
-  const activeEngine = engine
   engine = undefined
-  try {
-    await activeEngine?.unload()
-  } finally {
-    engineWorker?.terminate()
-    engineWorker = undefined
+  for (const cancel of pending) cancel(new Error('Local AI operation was cancelled.'))
+  pending.clear()
+  engineWorker?.terminate()
+  engineWorker = undefined
+}
+
+export async function deleteLocalAiCache() {
+  await unloadLocalAi()
+  const { deleteModelAllInfoInCache, prebuiltAppConfig } = await import('@mlc-ai/web-llm')
+  const cache = await caches.open('webllm/model')
+  for (const model of Object.values(MODEL_IDS)) {
+    await deleteModelAllInfoInCache(model)
+    const record = prebuiltAppConfig.model_list.find(entry => entry.model_id === model)
+    if (!record) throw new Error(`Missing cache configuration for ${model}.`)
+    const prefix = new URL(record.model.replace(/\/?$/u, '/')).href
+    for (const request of await cache.keys()) {
+      if (request.url.startsWith(prefix)) await cache.delete(request)
+    }
   }
 }

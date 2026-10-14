@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'dsa-mastery-shell-'
-const CACHE = `${CACHE_PREFIX}v2`
+const CACHE = `${CACHE_PREFIX}v3`
 const SHELL = [
   '/one-dsa/dsa-mastery/',
   '/one-dsa/dsa-mastery/index.html',
@@ -30,6 +30,10 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return
   const requestUrl = new URL(event.request.url)
   if (requestUrl.origin !== self.location.origin) return
+  const isMastery = requestUrl.pathname.startsWith('/one-dsa/dsa-mastery/')
+  const isAsset = requestUrl.pathname.startsWith('/one-dsa/assets/')
+    || requestUrl.pathname === '/one-dsa/dsa-mastery.webmanifest'
+  if (!isMastery && !isAsset) return
 
   if (event.request.mode === 'navigate') {
     event.respondWith(
