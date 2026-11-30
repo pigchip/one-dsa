@@ -55,7 +55,7 @@ The production build uses Vite base `/one-dsa/` and emits both
 ## License
 
 - **Code:** [MIT](LICENSE) © 2026 Andrés Miguel Guzmán Cruz.
-- **Written content** (explanations, curriculum, patterns data): [CC BY 4.0](LICENSE-CONTENT).
+- **Written content** (explanations, curriculum, patterns data): [CC BY 4.0](LICENSES/CC-BY-4.0.txt).
 - Published as part of [UTILearning](https://utilearning.com); see the [privacy policy](https://utilearning.com/privacy/).
 
 ## Community
