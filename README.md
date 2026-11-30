@@ -51,3 +51,16 @@ The production build uses Vite base `/one-dsa/` and emits both
 `dist`, and deploys it with GitHub Pages Actions. The public DSA Mastery URL is:
 
 <https://pigchip.github.io/one-dsa/dsa-mastery/>
+
+## License
+
+- **Code:** [MIT](LICENSE) © 2026 Andrés Miguel Guzmán Cruz.
+- **Written content** (explanations, curriculum, patterns data): [CC BY 4.0](LICENSE-CONTENT).
+- Published as part of [UTILearning](https://utilearning.com); see the [privacy policy](https://utilearning.com/privacy/).
+
+## Community
+
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Security policy](SECURITY.md)
+- Contributions: see the [UTILearning contributing guide](https://github.com/pigchip/UTILearning/blob/main/CONTRIBUTING.md).
+
